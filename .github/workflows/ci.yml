@@ -1,0 +1,92 @@
+name: CI - main
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  inspect:
+    name: 代码检查与编译检查
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: 缓存构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-ci
+
+      - name: 格式检查
+        run: cargo fmt --all -- --check
+
+      - name: Clippy 静态检查
+        # 默认展示警告但不阻断；如需严格模式，在末尾追加 -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features
+
+      - name: 编译检查
+        run: cargo check --locked --all-targets --all-features
+
+      - name: 单元测试
+        run: cargo test --locked --all-targets --verbose
+
+  debug-package:
+    name: 构建并打包 Debug 产品
+    needs: inspect
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: 缓存构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-ci
+
+      - name: 构建 Debug 二进制
+        run: cargo build --locked --bins --verbose
+
+      - name: 组装 Debug 发布包
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = 'dist-debug'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Path 'target/debug/scrnative.exe', 'target/debug/scrpack.exe', 'README.md' -Destination $stage -Force
+          $zip = "scr_Native-debug-${{ github.sha }}.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+          "$hash  $zip" | Set-Content -Encoding ascii 'SHA256SUMS.txt'
+          "ASSET_ZIP=$zip" >> $env:GITHUB_ENV
+
+      - name: 上传 Debug 制品
+        uses: actions/upload-artifact@v4
+        with:
+          name: scr-native-debug-${{ github.sha }}
+          path: |
+            ${{ env.ASSET_ZIP }}
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

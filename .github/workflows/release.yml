@@ -1,0 +1,287 @@
+name: Release - 发版流水线
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已发布 Release 的标签（例如 v0.1.0）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  integration-test:
+    name: 集成测试
+    runs-on: windows-latest
+    steps:
+      - name: 检出发版标签
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: 缓存构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-release
+
+      - name: 构建待测试二进制
+        run: cargo build --release --locked --bins --verbose
+
+      - name: 运行 Rust 测试
+        run: cargo test --release --locked --all-targets --verbose
+
+      - name: 运行 scrpack CLI 集成测试
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packer = 'target/release/scrpack.exe'
+          $runner = 'target/release/scrnative.exe'
+          foreach ($exe in @($packer, $runner)) {
+            if (-not (Test-Path $exe)) { throw "缺少二进制: $exe" }
+            $header = [System.IO.File]::ReadAllBytes((Resolve-Path $exe))[0..1]
+            if ([System.Text.Encoding]::ASCII.GetString($header) -ne 'MZ') { throw "不是有效的 PE 文件: $exe" }
+          }
+
+          & $packer --help
+          if ($LASTEXITCODE -ne 0) { throw 'scrpack --help 执行失败' }
+
+          & $packer *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'scrpack 无参数应返回失败' }
+
+          $fixture = Join-Path $env:RUNNER_TEMP 'tw-export'
+          Remove-Item -Recurse -Force $fixture -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $fixture | Out-Null
+          @(
+            '<!DOCTYPE html>',
+            '<html><head><title>SCR Native Fixture</title></head>',
+            '<body><script>window.scaffolding = { width: 480, height: 360 };</script>',
+            '<script src="c2runtime.js"></script></body></html>'
+          ) | Set-Content -Encoding utf8 (Join-Path $fixture 'index.html')
+          '// fixture runtime' | Set-Content -Encoding utf8 (Join-Path $fixture 'c2runtime.js')
+          'fixture-asset' | Set-Content -Encoding utf8 (Join-Path $fixture 'asset.txt')
+
+          $dat = Join-Path $env:RUNNER_TEMP 'game.dat'
+          & $packer $fixture $dat
+          if ($LASTEXITCODE -ne 0) { throw 'scrpack 打包导出目录失败' }
+          if (-not (Test-Path $dat)) { throw '未生成 game.dat' }
+          $bytes = [System.IO.File]::ReadAllBytes($dat)
+          if ($bytes.Length -lt 12) { throw 'game.dat 内容过短' }
+          $magic = [System.Text.Encoding]::ASCII.GetString($bytes[0..7])
+          if ($magic -ne "C2NDAT1`0") { throw "game.dat 魔数错误: $magic" }
+
+          $single = Join-Path $env:RUNNER_TEMP 'single.html'
+          '<html><head><title>Single</title></head><body><script>scaffolding</script></body></html>' | Set-Content -Encoding utf8 $single
+          $singleDat = Join-Path $env:RUNNER_TEMP 'single.dat'
+          & $packer $single $singleDat
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $singleDat)) { throw 'scrpack 单文件 HTML 打包失败' }
+
+          $plain = Join-Path $env:RUNNER_TEMP 'plain.html'
+          '<html><body>not a scratch export</body></html>' | Set-Content -Encoding utf8 $plain
+          & $packer $plain (Join-Path $env:RUNNER_TEMP 'plain.dat') *> $null
+          if ($LASTEXITCODE -eq 0) { throw '普通 HTML 应被拒绝' }
+
+          Write-Host '集成测试通过：CLI、目录打包、单文件打包、格式校验与错误路径'
+
+  security:
+    name: 安全扫描
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 安装 cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: 依赖漏洞扫描
+        run: cargo audit
+
+      - name: 导出依赖清单
+        run: cargo tree --locked --edges normal,build --prefix none > dependency-tree.txt
+
+      - name: 上传依赖清单
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-manifest
+          path: dependency-tree.txt
+          retention-days: 90
+
+  build:
+    name: 正式制品构建与发布包
+    needs: [integration-test, security]
+    runs-on: windows-latest
+    steps:
+      - name: 检出发版标签
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: 缓存构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-release
+
+      - name: 正式构建
+        run: cargo build --release --locked --bins --verbose
+
+      - name: 生成版本变更记录与发布包
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          & git rev-parse -q --verify "refs/tags/$tag" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "标签不存在: $tag" }
+
+          $previous = $null
+          $candidate = & git describe --tags --abbrev=0 "$tag^" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $candidate) { $previous = $candidate.Trim() }
+          if ($previous) {
+            $range = "$previous..$tag"
+            $lines = & git log --no-merges --pretty=format:'- %h %s (%an)' $range
+          } else {
+            $range = "至 $tag"
+            $lines = & git log --no-merges --pretty=format:'- %h %s (%an)' $tag
+          }
+          $generated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          $body = @(
+            "# $tag 版本变更记录",
+            '',
+            "生成时间：$generated",
+            "提交范围：$range",
+            '',
+            '## 变更',
+            ''
+          ) + @($lines)
+          $changelogFile = "CHANGELOG-$tag.md"
+          $body | Set-Content -Encoding utf8 $changelogFile
+
+          $stage = 'dist-release'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Path 'target/release/scrnative.exe', 'target/release/scrpack.exe', 'README.md', $changelogFile -Destination $stage -Force
+          $zip = "scr_Native-$tag-windows-x64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+
+          $sums = @()
+          foreach ($file in @($zip, $changelogFile)) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant()
+            $sums += "$hash  $([System.IO.Path]::GetFileName($file))"
+          }
+          $sums | Set-Content -Encoding ascii 'SHA256SUMS.txt'
+          "ASSET_ZIP=$zip" >> $env:GITHUB_ENV
+          "CHANGELOG_FILE=$changelogFile" >> $env:GITHUB_ENV
+
+      - name: 上传发布包
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: |
+            ${{ env.ASSET_ZIP }}
+            ${{ env.CHANGELOG_FILE }}
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 90
+
+  deploy:
+    name: 审批后部署与交付凭证
+    needs: [build]
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ github.event.release.html_url || format('{0}/{1}/releases', github.server_url, github.repository) }}
+    steps:
+      - name: 下载发布包
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts
+
+      - name: 校验发布包完整性
+        working-directory: release-artifacts
+        run: sha256sum -c SHA256SUMS.txt
+
+      - name: 上传制品到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            release-artifacts/*.zip \
+            release-artifacts/CHANGELOG-*.md \
+            release-artifacts/SHA256SUMS.txt \
+            --clobber
+
+      - name: 生成并上传交付凭证
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import glob
+          import hashlib
+          import json
+          import os
+
+          artifacts = []
+          for path in sorted(glob.glob('release-artifacts/*')):
+              with open(path, 'rb') as handle:
+                  artifacts.append({
+                      'name': os.path.basename(path),
+                      'sha256': hashlib.sha256(handle.read()).hexdigest(),
+                  })
+
+          receipt = {
+              'schema_version': '1.0',
+              'release_tag': os.environ['RELEASE_TAG'],
+              'commit': os.environ['GITHUB_SHA'],
+              'workflow_run_id': os.environ['GITHUB_RUN_ID'],
+              'workflow_url': (
+                  f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
+                  f"/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+              ),
+              'environment': 'production',
+              'deployment_gate': 'GitHub Environment approval (required reviewers)',
+              'deployed_by': os.environ['GITHUB_ACTOR'],
+              'deployed_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              'integrity_check': 'sha256sum -c SHA256SUMS.txt passed',
+              'artifacts': artifacts,
+          }
+          with open('delivery-receipt.json', 'w', encoding='utf-8') as handle:
+              json.dump(receipt, handle, ensure_ascii=False, indent=2)
+              handle.write('\n')
+          PY
+          gh release upload "$RELEASE_TAG" delivery-receipt.json --clobber
+
+      - name: 生成构建来源证明
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-artifacts/*.zip
