@@ -1,13 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod audio;
-mod gl_natives;
-mod host;
 #[cfg(windows)]
 mod extension_download;
+mod gl_natives;
+mod host;
+mod keys;
 #[cfg(windows)]
 mod media;
-mod keys;
 mod pack;
 mod window_bridge;
 
@@ -18,7 +18,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use glutin::config::{Config, ConfigTemplateBuilder};
-use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, Version};
+use glutin::context::{
+    ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, Version,
+};
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
@@ -72,7 +74,10 @@ struct App {
 }
 
 fn exe_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
 }
 
 fn load_project(path: &Path) -> std::io::Result<(Assets, String)> {
@@ -80,14 +85,20 @@ fn load_project(path: &Path) -> std::io::Result<(Assets, String)> {
         (Assets::Dir(path.to_path_buf()), "index.html")
     } else if pack::is_html_path(path) {
         let root = path.parent().unwrap_or_else(|| Path::new("."));
-        let entry = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid HTML file name")
-        })?;
+        let entry = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid HTML file name")
+            })?;
         (Assets::Dir(root.to_path_buf()), entry)
     } else {
         (Assets::Pack(pack::Pack::open(path)?), "index.html")
     };
-    let html = pack::validate_entry(assets.contains_local("c2runtime.js"), assets.read_text(entry))?;
+    let html = pack::validate_entry(
+        assets.contains_local("c2runtime.js"),
+        assets.read_text(entry),
+    )?;
     Ok((assets, html))
 }
 
@@ -97,7 +108,9 @@ fn find_project() -> (Assets, String) {
         PathBuf::from(argument)
     } else {
         let packed = exe.join("game.dat");
-        if packed.is_file() { packed } else {
+        if packed.is_file() {
+            packed
+        } else {
             [exe.join("www"), exe, PathBuf::from("www")].into_iter()
                 .find(|directory| directory.join("index.html").is_file())
                 .unwrap_or_else(|| fatal("No game.dat or TurboWarp export found. Pass an exported folder or HTML file to scrnative.exe."))
@@ -145,7 +158,11 @@ fn page_title(html: &str) -> Option<String> {
     let a = lower.find("<title>")? + 7;
     let b = a + lower[a..].find("</title>")?;
     let t = html[a..b].trim();
-    if t.is_empty() { None } else { Some(t.to_string()) }
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
+    }
 }
 
 fn center_window(window: &Window, w: f64, h: f64) {
@@ -159,7 +176,10 @@ fn center_window(window: &Window, w: f64, h: f64) {
         let oh = h * sf + (outer.height as f64 - inner.height as f64);
         let x = mp.x as f64 + (ms.width as f64 - ow) / 2.0;
         let y = mp.y as f64 + (ms.height as f64 - oh) / 2.0;
-        window.set_outer_position(PhysicalPosition::new(x.max(mp.x as f64) as i32, y.max(mp.y as f64) as i32));
+        window.set_outer_position(PhysicalPosition::new(
+            x.max(mp.x as f64) as i32,
+            y.max(mp.y as f64) as i32,
+        ));
     }
 }
 
@@ -169,9 +189,15 @@ fn fatal(msg: &str) -> ! {
     std::process::exit(1);
 }
 
-fn create_gl(window: &Window, config: &Config, surface: &Surface<WindowSurface>) -> Result<PossiblyCurrentContext, glutin::error::Error> {
+fn create_gl(
+    window: &Window,
+    config: &Config,
+    surface: &Surface<WindowSurface>,
+) -> Result<PossiblyCurrentContext, glutin::error::Error> {
     let raw = window.window_handle().ok().map(|handle| handle.as_raw());
-    let attributes = ContextAttributesBuilder::new().with_context_api(ContextApi::OpenGl(Some(Version::new(2, 1)))).build(raw);
+    let attributes = ContextAttributesBuilder::new()
+        .with_context_api(ContextApi::OpenGl(Some(Version::new(2, 1))))
+        .build(raw);
     let context = unsafe { config.display().create_context(config, &attributes)? };
     let context = context.make_current(surface)?;
     let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::new(1).unwrap()));
@@ -180,7 +206,9 @@ fn create_gl(window: &Window, config: &Config, surface: &Surface<WindowSurface>)
 
 fn load_gl(config: &Config) -> glow::Context {
     let display = config.display();
-    let gl = unsafe { glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name).cast()) };
+    let gl = unsafe {
+        glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name).cast())
+    };
     gl_natives::init_state(&gl);
     gl
 }
@@ -189,11 +217,20 @@ fn load_gl(config: &Config) -> glow::Context {
 fn cloak_loading_window(window: &Window, cloak: bool) {
     use raw_window_handle::RawWindowHandle;
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
-    let Ok(handle) = window.window_handle() else { return; };
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return; };
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
     let enabled = i32::from(cloak);
     unsafe {
-        let _ = DwmSetWindowAttribute(handle.hwnd.get() as _, DWMWA_CLOAK as _, (&enabled as *const i32).cast(), size_of::<i32>() as u32);
+        let _ = DwmSetWindowAttribute(
+            handle.hwnd.get() as _,
+            DWMWA_CLOAK as _,
+            (&enabled as *const i32).cast(),
+            size_of::<i32>() as u32,
+        );
     }
 }
 
@@ -208,14 +245,20 @@ impl App {
         #[cfg(windows)]
         {
             use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-            let icon = self.icon.clone().or_else(|| winit::window::Icon::from_resource(1, None).ok());
+            let icon = self
+                .icon
+                .clone()
+                .or_else(|| winit::window::Icon::from_resource(1, None).ok());
             attrs = attrs.with_window_icon(icon.clone()).with_taskbar_icon(icon);
         }
         #[cfg(not(windows))]
         {
             attrs = attrs.with_window_icon(self.icon.clone());
         }
-        let template = ConfigTemplateBuilder::new().with_alpha_size(8).with_depth_size(0).with_stencil_size(8);
+        let template = ConfigTemplateBuilder::new()
+            .with_alpha_size(8)
+            .with_depth_size(0)
+            .with_stencil_size(8);
         let (window, config) = DisplayBuilder::new()
             .with_window_attributes(Some(attrs))
             .build(el, template, |mut cfgs| cfgs.next().unwrap())
@@ -224,31 +267,62 @@ impl App {
         center_window(&window, self.size.0 as f64, self.size.1 as f64);
         let display = config.display();
         let surf_attrs = window.build_surface_attributes(Default::default()).unwrap();
-        let surface = Rc::new(unsafe { display.create_window_surface(&config, &surf_attrs) }.unwrap());
-        let gl_ctx = Rc::new(create_gl(&window, &config, &surface)
-            .unwrap_or_else(|error| fatal(&format!("OpenGL コンテキストを作れませんでした: {error}"))));
+        let surface =
+            Rc::new(unsafe { display.create_window_surface(&config, &surf_attrs) }.unwrap());
+        let gl_ctx = Rc::new(
+            create_gl(&window, &config, &surface).unwrap_or_else(|error| {
+                fatal(&format!("OpenGL コンテキストを作れませんでした: {error}"))
+            }),
+        );
         let gl = load_gl(&config);
 
         let inner = window.inner_size();
         #[cfg(windows)]
         cloak_loading_window(&window, true);
-        gl_natives::draw_loading(&gl, (inner.width, inner.height), window.scale_factor(), None, 0.0);
+        gl_natives::draw_loading(
+            &gl,
+            (inner.width, inner.height),
+            window.scale_factor(),
+            None,
+            0.0,
+        );
         window.set_visible(true);
         let _ = surface.swap_buffers(&gl_ctx);
         #[cfg(windows)]
         cloak_loading_window(&window, false);
-        let screen = window.current_monitor().map(|m| m.size()).unwrap_or(PhysicalSize::new(1920, 1080));
+        let screen = window
+            .current_monitor()
+            .map(|m| m.size())
+            .unwrap_or(PhysicalSize::new(1920, 1080));
         let assets = self.assets.take().unwrap();
-        let mut host = Host::new(assets, gl, &title, (inner.width, inner.height), (screen.width, screen.height));
+        let mut host = Host::new(
+            assets,
+            gl,
+            &title,
+            (inner.width, inner.height),
+            (screen.width, screen.height),
+        );
         host.loading = Loading::Pending(None);
         host.loading_presenter = Some({
             let (window, surface, gl_ctx) = (window.clone(), surface.clone(), gl_ctx.clone());
             let last_present = Cell::new(None::<Instant>);
             Box::new(move |host, progress| {
                 let now = Instant::now();
-                if last_present.get().is_some_and(|last| now - last < Duration::from_millis(80))
-                    || window.is_minimized() == Some(true) || window.is_visible() == Some(false) { return; }
-                gl_natives::draw_loading(&host.gl, host.win_size, window.scale_factor(), Some(progress), 0.0);
+                if last_present
+                    .get()
+                    .is_some_and(|last| now - last < Duration::from_millis(80))
+                    || window.is_minimized() == Some(true)
+                    || window.is_visible() == Some(false)
+                {
+                    return;
+                }
+                gl_natives::draw_loading(
+                    &host.gl,
+                    host.win_size,
+                    window.scale_factor(),
+                    Some(progress),
+                    0.0,
+                );
                 let _ = surface.swap_buffers(&gl_ctx);
                 last_present.set(Some(now));
             })
@@ -270,9 +344,27 @@ impl App {
         v8::V8::initialize();
         let bridge = window_bridge::Bridge::default();
         let window_state = bridge.state(&window);
-        let game = Game::start(&host, self.entry_html.take().as_deref().unwrap(), &window_state);
-        self.run = Some(Running { window, surface, gl_ctx, game, platform, host, next_frame: Instant::now(), last_present: Instant::now(), period: Duration::ZERO, minimized: false, bridge, window_state, closing: false,
-            trace_scr_frames: std::env::var_os("C2_SCR_FRAME_TRACE").is_some() });
+        let game = Game::start(
+            &host,
+            self.entry_html.take().as_deref().unwrap(),
+            &window_state,
+        );
+        self.run = Some(Running {
+            window,
+            surface,
+            gl_ctx,
+            game,
+            platform,
+            host,
+            next_frame: Instant::now(),
+            last_present: Instant::now(),
+            period: Duration::ZERO,
+            minimized: false,
+            bridge,
+            window_state,
+            closing: false,
+            trace_scr_frames: std::env::var_os("C2_SCR_FRAME_TRACE").is_some(),
+        });
         if let Some(runtime) = self.run.as_mut() {
             runtime.update_period();
         }
@@ -291,9 +383,14 @@ impl Game {
             scope.set_slot(host::TwSvgFonts::default());
             #[cfg(windows)]
             media::install_tw(scope);
-            host::exec(scope, &format!("globalThis.__twWindowState = {window_state};"), "initial SCR window state");
+            host::exec(
+                scope,
+                &format!("globalThis.__twWindowState = {window_state};"),
+                "initial SCR window state",
+            );
             let global = ctx.global(scope);
-            let html = v8::String::new(scope, html).unwrap_or_else(|| fatal("The SCR entry HTML is too large."));
+            let html = v8::String::new(scope, html)
+                .unwrap_or_else(|| fatal("The SCR entry HTML is too large."));
             host::set_val(scope, global, "__twEntryHtml", html.into());
             for (name, src) in TW_SHIM {
                 host::exec(scope, src, name);
@@ -318,13 +415,17 @@ impl Running {
     }
 
     fn frame(&mut self) {
-        if self.should_close() { return; }
+        if self.should_close() {
+            return;
+        }
         let started = self.trace_scr_frames.then(Instant::now);
         let t = self.host.borrow().now();
         #[cfg(feature = "gamepad")]
         self.host.borrow_mut().poll_gamepads();
         self.call(&format!("__tw.frame({t})"));
-        if self.should_close() { return; }
+        if self.should_close() {
+            return;
+        }
         self.finish_frame(true, started);
     }
 
@@ -333,7 +434,9 @@ impl Running {
         #[cfg(feature = "gamepad")]
         self.host.borrow_mut().poll_gamepads();
         self.call("__tw.timers()");
-        if !self.should_close() { self.finish_frame(false, started); }
+        if !self.should_close() {
+            self.finish_frame(false, started);
+        }
     }
 
     fn finish_frame(&mut self, display_frame: bool, started: Option<Instant>) {
@@ -354,13 +457,21 @@ impl Running {
         }
         let after_tasks = started.map(|_| Instant::now());
         self.handle_messages();
-        let visible = !self.minimized && self.window.is_minimized() != Some(true) && self.window.is_visible() != Some(false);
+        let visible = !self.minimized
+            && self.window.is_minimized() != Some(true)
+            && self.window.is_visible() != Some(false);
         let drew = {
             let mut host = self.host.borrow_mut();
             let game_drew = std::mem::take(&mut host.drew);
             match host.loading {
                 Loading::Pending(progress) if display_frame && visible => {
-                    gl_natives::draw_loading(&host.gl, host.win_size, self.window.scale_factor(), progress, host.start.elapsed().as_secs_f64());
+                    gl_natives::draw_loading(
+                        &host.gl,
+                        host.win_size,
+                        self.window.scale_factor(),
+                        progress,
+                        host.start.elapsed().as_secs_f64(),
+                    );
                     true
                 }
                 Loading::Ready if game_drew && visible => {
@@ -382,19 +493,38 @@ impl Running {
         } else if display_frame {
             let since = self.last_present.elapsed().as_secs_f64();
             let p = self.period.as_secs_f64();
-            self.next_frame = self.last_present + Duration::from_secs_f64(((since / p).floor() + 1.0) * p);
+            self.next_frame =
+                self.last_present + Duration::from_secs_f64(((since / p).floor() + 1.0) * p);
         }
-        if let (Some(start), Some(js), Some(tasks), Some(swap), Some(gap)) = (started, after_js, after_tasks, before_swap, gap) {
+        if let (Some(start), Some(js), Some(tasks), Some(swap), Some(gap)) =
+            (started, after_js, after_tasks, before_swap, gap)
+        {
             let ms = |duration: Duration| duration.as_secs_f64() * 1e3;
             if (drew && ms(gap) >= 24.0) || ms(start.elapsed()) >= 12.0 {
-                eprintln!("[scr-frame] t={:.3} raf={} drew={} gap={:.3} js={:.3} v8={:.3} host={:.3} swap={:.3} tasks={} task_max={:.3}",
-                    self.host.borrow().now(), display_frame, drew, ms(gap), ms(js-start), ms(tasks-js), ms(swap-tasks), ms(swap.elapsed()), task_count, ms(longest_task));
+                eprintln!(
+                    "[scr-frame] t={:.3} raf={} drew={} gap={:.3} js={:.3} v8={:.3} host={:.3} swap={:.3} tasks={} task_max={:.3}",
+                    self.host.borrow().now(),
+                    display_frame,
+                    drew,
+                    ms(gap),
+                    ms(js - start),
+                    ms(tasks - js),
+                    ms(swap - tasks),
+                    ms(swap.elapsed()),
+                    task_count,
+                    ms(longest_task)
+                );
             }
         }
     }
 
     fn update_period(&mut self) {
-        let mhz = self.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000).max(1000);
+        let mhz = self
+            .window
+            .current_monitor()
+            .and_then(|m| m.refresh_rate_millihertz())
+            .unwrap_or(60_000)
+            .max(1000);
         self.period = Duration::from_secs_f64(1000.0 / mhz as f64);
     }
 
@@ -406,20 +536,30 @@ impl Running {
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            if !self.bridge.handle(&self.window, &self.host.borrow().assets, &v) {
+            if !self
+                .bridge
+                .handle(&self.window, &self.host.borrow().assets, &v)
+            {
                 self.closing = true;
                 break;
             }
             if v["type"] == "set-fullscreen" {
                 if let Some(id) = v["requestId"].as_u64() {
-                    self.call(&format!("__tw.fullscreenResult({id},{})", self.window.fullscreen().is_some()));
+                    self.call(&format!(
+                        "__tw.fullscreenResult({id},{})",
+                        self.window.fullscreen().is_some()
+                    ));
                 }
             }
         }
-        if sync && !self.closing { self.sync_window_state(); }
+        if sync && !self.closing {
+            self.sync_window_state();
+        }
     }
 
-    fn should_close(&self) -> bool { self.closing }
+    fn should_close(&self) -> bool {
+        self.closing
+    }
 
     fn sync_window_state(&mut self) {
         let state = self.bridge.state(&self.window);
@@ -432,17 +572,29 @@ impl Running {
 
 impl ApplicationHandler for App {
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        let Some(runtime) = self.run.as_ref().filter(|runtime| runtime.trace_scr_frames) else { return; };
+        let Some(runtime) = self.run.as_ref().filter(|runtime| runtime.trace_scr_frames) else {
+            return;
+        };
         let (start, deadline) = match cause {
-            StartCause::ResumeTimeReached { start, requested_resume } => (start, requested_resume),
-            StartCause::WaitCancelled { start, requested_resume: Some(deadline) } => (start, deadline),
+            StartCause::ResumeTimeReached {
+                start,
+                requested_resume,
+            } => (start, requested_resume),
+            StartCause::WaitCancelled {
+                start,
+                requested_resume: Some(deadline),
+            } => (start, deadline),
             _ => return,
         };
         let now = Instant::now();
         let late = now.saturating_duration_since(deadline);
         if late >= Duration::from_millis(4) {
-            eprintln!("[scr-sched] t={:.3} phase=wake late={:.3} requested_wait={:.3}", runtime.host.borrow().now(),
-                late.as_secs_f64() * 1e3, deadline.saturating_duration_since(start).as_secs_f64() * 1e3);
+            eprintln!(
+                "[scr-sched] t={:.3} phase=wake late={:.3} requested_wait={:.3}",
+                runtime.host.borrow().now(),
+                late.as_secs_f64() * 1e3,
+                deadline.saturating_duration_since(start).as_secs_f64() * 1e3
+            );
         }
     }
 
@@ -454,14 +606,23 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
         let Some(r) = self.run.as_mut() else { return };
-        if id != r.window.id() { return; }
-        if r.should_close() { el.exit(); return; }
+        if id != r.window.id() {
+            return;
+        }
+        if r.should_close() {
+            el.exit();
+            return;
+        }
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(s) => {
                 r.minimized = s.width == 0 || s.height == 0;
                 if !r.minimized {
-                    r.surface.resize(&r.gl_ctx, NonZeroU32::new(s.width).unwrap(), NonZeroU32::new(s.height).unwrap());
+                    r.surface.resize(
+                        &r.gl_ctx,
+                        NonZeroU32::new(s.width).unwrap(),
+                        NonZeroU32::new(s.height).unwrap(),
+                    );
                     let (w, h) = (s.width, s.height);
                     r.host.borrow_mut().win_size = (w, h);
                     r.sync_window_state();
@@ -474,12 +635,19 @@ impl ApplicationHandler for App {
                 r.sync_window_state();
                 r.call(&format!("__tw.focus({f})"));
             }
-            WindowEvent::Moved(_) => { r.update_period(); r.sync_window_state(); }
+            WindowEvent::Moved(_) => {
+                r.update_period();
+                r.sync_window_state();
+            }
             WindowEvent::ScaleFactorChanged { .. } => r.sync_window_state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let Some((code, key)) = keys::map(&event.physical_key) {
                     let down = event.state == ElementState::Pressed;
-                    r.call(&format!("__tw.key({down},{code},{},{})", serde_json::to_string(key).unwrap(), event.repeat));
+                    r.call(&format!(
+                        "__tw.key({down},{code},{},{})",
+                        serde_json::to_string(key).unwrap(),
+                        event.repeat
+                    ));
                     if down && !event.repeat && code == 27 && r.window.fullscreen().is_some() {
                         r.call("__tw.post({type:'esc'})");
                     }
@@ -498,7 +666,11 @@ impl ApplicationHandler for App {
                     _ => return,
                 };
                 let (x, y) = r.host.borrow().mouse;
-                let t = if state == ElementState::Pressed { "mousedown" } else { "mouseup" };
+                let t = if state == ElementState::Pressed {
+                    "mousedown"
+                } else {
+                    "mouseup"
+                };
                 r.call(&format!("__tw.mouse('{t}',{x},{y},{b})"));
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -517,26 +689,45 @@ impl ApplicationHandler for App {
         if let Some(r) = self.run.as_mut() {
             #[cfg(windows)]
             match WINDOW_HOTKEY.with(|pending| pending.replace(0)) {
-                window_bridge::CLICK_HOTKEY => { r.bridge.toggle_clickthrough(&r.window); r.sync_window_state(); }
+                window_bridge::CLICK_HOTKEY => {
+                    r.bridge.toggle_clickthrough(&r.window);
+                    r.sync_window_state();
+                }
                 window_bridge::QUIT_HOTKEY => r.closing = true,
                 _ => {}
             }
-            if r.should_close() { el.exit(); return; }
+            if r.should_close() {
+                el.exit();
+                return;
+            }
             let now = Instant::now();
             let tw_timer_deadline = r.host.borrow().tw_timer_deadline;
             if now < r.next_frame && tw_timer_deadline.is_some_and(|deadline| deadline <= now) {
                 r.tw_timers();
-                if r.should_close() { el.exit(); return; }
+                if r.should_close() {
+                    el.exit();
+                    return;
+                }
             }
             if Instant::now() >= r.next_frame {
                 r.frame();
-                if r.should_close() { el.exit(); return; }
+                if r.should_close() {
+                    el.exit();
+                    return;
+                }
             }
-            let wake_at = r.host.borrow().tw_timer_deadline.map_or(r.next_frame, |deadline| deadline.min(r.next_frame));
-            el.set_control_flow(if wake_at <= Instant::now() { ControlFlow::Poll } else { ControlFlow::WaitUntil(wake_at) });
+            let wake_at = r
+                .host
+                .borrow()
+                .tw_timer_deadline
+                .map_or(r.next_frame, |deadline| deadline.min(r.next_frame));
+            el.set_control_flow(if wake_at <= Instant::now() {
+                ControlFlow::Poll
+            } else {
+                ControlFlow::WaitUntil(wake_at)
+            });
         }
     }
-
 }
 
 #[cfg(windows)]
@@ -546,13 +737,23 @@ fn main() {
     let (assets, entry_html) = find_project();
     let (cfg_dir, cfg) = load_config();
     let settings = &cfg["WindowSettings"];
-    let dimension = |key: &str| settings[key].as_u64().and_then(|value| u32::try_from(value).ok());
-    let title = settings["Title"].as_str().map(str::to_string).or_else(|| page_title(&entry_html)).unwrap_or_else(|| "Game".into());
+    let dimension = |key: &str| {
+        settings[key]
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+    };
+    let title = settings["Title"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| page_title(&entry_html))
+        .unwrap_or_else(|| "Game".into());
     let size = match (dimension("GameWidth"), dimension("GameHeight")) {
         (Some(width), Some(height)) if width > 0 && height > 0 => (width, height),
         _ => turbowarp_size(&entry_html),
     };
-    let icon = cfg["icon"].as_str().and_then(|relative| load_icon(&assets, &cfg_dir, relative));
+    let icon = cfg["icon"]
+        .as_str()
+        .and_then(|relative| load_icon(&assets, &cfg_dir, relative));
     let mut event_loop = EventLoop::builder();
     #[cfg(windows)]
     {
@@ -560,13 +761,29 @@ fn main() {
         use winit::platform::windows::EventLoopBuilderExtWindows;
         event_loop.with_msg_hook(|message| {
             let message = unsafe { &*message.cast::<MSG>() };
-            if message.message == WM_HOTKEY && matches!(message.wParam, window_bridge::CLICK_HOTKEY | window_bridge::QUIT_HOTKEY) {
+            if message.message == WM_HOTKEY
+                && matches!(
+                    message.wParam,
+                    window_bridge::CLICK_HOTKEY | window_bridge::QUIT_HOTKEY
+                )
+            {
                 WINDOW_HOTKEY.with(|pending| pending.set(message.wParam));
                 true
-            } else { false }
+            } else {
+                false
+            }
         });
     }
-    let el = event_loop.build().unwrap_or_else(|e| fatal(&format!("{e}")));
-    let mut app = App { assets: Some(assets), entry_html: Some(entry_html), title, size, icon, run: None };
+    let el = event_loop
+        .build()
+        .unwrap_or_else(|e| fatal(&format!("{e}")));
+    let mut app = App {
+        assets: Some(assets),
+        entry_html: Some(entry_html),
+        title,
+        size,
+        icon,
+        run: None,
+    };
     let _ = el.run_app(&mut app);
 }

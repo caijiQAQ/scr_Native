@@ -3,8 +3,22 @@ fn main() {
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=src/media.cpp");
-        cc::Build::new().cpp(true).std("c++17").file("src/media.cpp").compile("media");
-        for lib in ["d2d1", "dwrite", "windowscodecs", "ole32", "oleaut32", "shlwapi", "d3d11", "mfplat", "mfuuid"] {
+        cc::Build::new()
+            .cpp(true)
+            .std("c++17")
+            .file("src/media.cpp")
+            .compile("media");
+        for lib in [
+            "d2d1",
+            "dwrite",
+            "windowscodecs",
+            "ole32",
+            "oleaut32",
+            "shlwapi",
+            "d3d11",
+            "mfplat",
+            "mfuuid",
+        ] {
             println!("cargo:rustc-link-lib={lib}");
         }
     }
