@@ -1,0 +1,40 @@
+[package]
+name = "scrnative"
+version = "0.1.0"
+edition = "2024"
+default-run = "scrnative"
+
+[dependencies]
+base64 = "0.23"
+cpal = { version = "0.15", optional = true }
+dirs = "5"
+gilrs = { version = "0.11", optional = true }
+glow = "0.16"
+glutin = "0.32"
+glutin-winit = "0.5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "webp"] }
+raw-window-handle = "0.6"
+resvg = "0.50"
+serde_json = "1.0.154"
+symphonia = { version = "0.5", default-features = false, features = ["vorbis", "ogg", "wav", "pcm", "mp3", "isomp4", "aac", "mkv"] }
+v8 = "152"
+winit = "0.30"
+
+[features]
+default = ["audio", "gamepad"]
+audio = ["dep:cpal"]
+gamepad = ["dep:gilrs"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.build-dependencies]
+cc = "1"
+winresource = "0.1"
